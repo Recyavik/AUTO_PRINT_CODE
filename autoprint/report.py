@@ -633,6 +633,11 @@ def save_zip(report: dict, path) -> Path:
             window_log = LOG_DIR / "window.log"           # сообщения окна программы (Electron, Chromium) — с 1.2
             if window_log.is_file():
                 z.writestr("logs/window.log", sanitize(_read_text(window_log)[-200_000:], private))
+            from . import startup                         # журнал запуска (1.3.2): шаги до окна, падения
+            for name in (startup.PREV_NAME, startup.LOG_NAME):
+                p = startup.log_dir() / name
+                if p.is_file():
+                    z.writestr(f"logs/{name}", sanitize(_read_text(p)[-200_000:], private))
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)

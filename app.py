@@ -15,7 +15,14 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from autoprint import APP_NAME
 
 
-def main() -> int:
+class _NoBoot:
+    def step(self, text: str) -> None:
+        pass
+
+
+def main(boot=None) -> int:
+    """boot — журнал запуска (autoprint.startup.Boot): шаги до окна — на диск сразу (запуск сорвётся — видно где)."""
+    boot = boot or _NoBoot()
     if sys.platform != "win32":
         print("AutoPrintCode работает только в Windows (использует WinAPI SendInput).")
         return 1
@@ -28,6 +35,7 @@ def main() -> int:
         from autoprint.ui.shell_window import selftest
         return selftest()
     from autoprint.storage import DATA_DIR, Settings, TemplateStore, migrate_legacy_data, user_data_dir
+    boot.step(f"данные: {DATA_DIR}")
     from autoprint import taskbar
     # своя иконка на панели задач, а не иконка python.exe
     taskbar.set_process_app_id()
@@ -43,6 +51,7 @@ def main() -> int:
     # программа живёт и в трее (без окон): выходит только явно — из меню или кнопкой «Закрыть»
     app.setQuitOnLastWindowClosed(False)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    boot.step("Qt готов")
 
     from autoprint import system
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -54,6 +63,7 @@ def main() -> int:
         # на передний план есть у нас (запустил пользователь) — отдаём его, иначе Windows лишь мигнёт кнопкой
         import ctypes
         ctypes.windll.user32.AllowSetForegroundWindow(-1)   # ASFW_ANY
+        boot.step("уже запущена — показать её окно")
         sock = QLocalSocket()
         sock.connectToServer(channel)
         if sock.waitForConnected(1000):
@@ -103,6 +113,8 @@ def main() -> int:
             crash_box_open = False
 
     setup_logging(on_crash=on_crash)
+    from autoprint.logs import LOG_FILE
+    boot.step(f"журнал работы: {LOG_FILE}")
     if migrated:
         logging.getLogger("autoprint").info("Данные прежней установки перенесены в %s", DATA_DIR)
 
@@ -129,6 +141,7 @@ def main() -> int:
     icon_file = DATA_DIR / "autoprintcode.ico"
     if logo.save_ico(icon_file):
         win.set_taskbar_icon(str(icon_file))
+    boot.step("окно программы запускается")
     win.load()
     # повторный запуск программы присылает сюда «show» — показываем окно
     server = QLocalServer()
@@ -144,6 +157,7 @@ def main() -> int:
     if server.listen(channel):
         server.newConnection.connect(on_second_instance)
     prog.start(tray="--tray" in sys.argv)   # автозапуск с Windows — сразу в трей, без окна
+    boot.step("запущена")
     code = app.exec()
     prog.window.stop()                    # окно (Electron) закрывается вместе с программой
     # канал «один экземпляр» и блокировку освобождаем до перезапуска: новая версия стартует, пока этот
@@ -157,4 +171,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from autoprint import startup
+    # запуск сорвался — журнал запуска на Рабочий стол и окошко «пришлите этот файл» (проверка сборки — без окошка)
+    sys.exit(startup.run(main, show=None if "--selftest" in sys.argv else startup.show_error))

@@ -78,9 +78,13 @@ CreateUninstallRegKey=not IsPortable
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
-; перед заменой файлов закрыть запущенную программу (в тихом режиме — без вопросов)
+; перед заменой файлов закрыть запущенную программу (в тихом режиме — без вопросов). Открытую в другом сеансе
+; Windows RestartManager не закрывает («Session Mismatch» — установка прерывалась с кодом 5): её закрывает
+; PrepareToInstall
 CloseApplications=force
 RestartApplications=no
+; журнал установки — всегда (%TEMP%\Setup Log …); не установилось — копия на Рабочий стол (DeinitializeSetup)
+SetupLogging=yes
 ShowLanguageDialog=no
 LanguageDetectionMethod=uilanguage
 
@@ -111,6 +115,10 @@ ru.OldPrograms=Старые программы:
 en.OldPrograms=Old programs:
 ru.RemoveTimer=Удалить «Таймер вебинара» — он теперь внутри AutoPrintCode (раздел «Эфир»); шаблоны, видео зарядки и фон перенесутся
 en.RemoveTimer=Remove «Webinar timer» — it is now part of AutoPrintCode («Efir»); templates, video and background are moved over
+ru.FilesBusy=Файлы AutoPrintCode заняты другой программой:%n%1%n%nЗакройте её (или подождите минуту, пока антивирус проверит файлы) и запустите установку ещё раз. Установленная версия не тронута.
+en.FilesBusy=AutoPrintCode files are in use by another program:%n%1%n%nClose it (or wait a minute for the antivirus scan) and run setup again. The installed version was not changed.
+ru.InstallFailed=Установка AutoPrintCode не завершилась.%n%nЖурнал установки сохранён на Рабочий стол:%n%1%n%nПришлите этот файл автору — по нему видно, что помешало.
+en.InstallFailed=AutoPrintCode setup did not finish.%n%nThe setup log was saved to the Desktop:%n%1%n%nPlease send this file to the author.
 ru.NotWritable=В папку%n%n%1%n%nнет права записи (нужны права администратора).%n%nВыберите другую папку, например:%n%2
 en.NotWritable=No write access to%n%n%1%n%n(administrator rights required).%n%nPlease choose another folder, for example:%n%2
 
@@ -145,6 +153,10 @@ Filename: "{app}\{#AppExe}"; Parameters: "--updated"; WorkingDir: "{app}"; Flags
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\_internal.old*"
 Type: filesandordirs; Name: "{app}\window"
+; прежняя версия, отодвинутая установщиком (MoveAside), если её не удалось убрать сразу
+Type: filesandordirs; Name: "{app}\_internal.setup-bak"
+Type: filesandordirs; Name: "{app}\window.setup-bak"
+Type: files; Name: "{app}\{#AppExe}.setup-bak"
 
 [Code]
 var
@@ -154,6 +166,7 @@ var
   AutoDir: String;   // папка, которую подставили сами (если человек её не менял — меняем при смене режима)
   OldUserCopy: Boolean;   // установка для всех, а у пользователя стоит копия «только для меня» — удалить её
   OldUserDir, OldUninstaller: String;
+  Preparing, Finished: Boolean;   // дошли до установки / установили — между ними сорвалось: журнал на Рабочий стол
 
 const
   // старый AutoPrintCode Виктора (другой AppId, ставился в ту же папку) и его «Таймер вебинара»
@@ -358,10 +371,132 @@ begin
   end;
 end;
 
+// ---- прежняя версия — в сторону, а не в корзину. [InstallDelete] удалял _internal и window ДО копирования, а
+// откат при ошибке убирает только новые файлы: сорвалась установка (файл занят, антивирус) — оставалась программа
+// без библиотек («Failed to load Python DLL»). Теперь прежние файлы переименовываются (.setup-bak): занято — стоп
+// до всяких изменений; сорвалось при копировании — они возвращаются; получилось — удаляются.
+const
+  AsideSuffix = '.setup-bak';
+
+function AsideItem(I: Integer): String;
+begin
+  case I of
+    0: Result := '_internal';
+    1: Result := 'window';
+  else
+    Result := '{#AppExe}';
+  end;
+end;
+
+function AsidePath(I: Integer): String;
+begin
+  Result := AddBackslash(ExpandConstant('{app}')) + AsideItem(I);
+end;
+
+procedure RemovePath(P: String);
+begin
+  if DirExists(P) then
+    DelTree(P, True, True, True)
+  else if FileExists(P) then
+    DeleteFile(P);
+end;
+
+procedure RestoreAside;
+var
+  I: Integer;
+begin
+  for I := 0 to 2 do
+    if DirExists(AsidePath(I) + AsideSuffix) or FileExists(AsidePath(I) + AsideSuffix) then begin
+      RemovePath(AsidePath(I));                     // недокопированное новое
+      if RenameFile(AsidePath(I) + AsideSuffix, AsidePath(I)) then
+        Log('Restored previous ' + AsideItem(I))
+      else
+        Log('Could not restore previous ' + AsideItem(I));
+    end;
+end;
+
+procedure DropAside;
+var
+  I: Integer;
+begin
+  for I := 0 to 2 do
+    RemovePath(AsidePath(I) + AsideSuffix);
+end;
+
+function MoveAside: String;
+var
+  I, N: Integer;
+  Moved: Boolean;
+begin
+  Result := '';
+  DropAside;                                       // остатки прошлой попытки
+  for I := 0 to 2 do
+    if DirExists(AsidePath(I)) or FileExists(AsidePath(I)) then begin
+      Moved := False;
+      for N := 1 to 6 do begin                     // антивирус может держать файл несколько секунд
+        Moved := RenameFile(AsidePath(I), AsidePath(I) + AsideSuffix);
+        if Moved then
+          Break;
+        Sleep(1000);
+      end;
+      if not Moved then begin
+        Log('Busy, cannot move aside: ' + AsidePath(I));
+        RestoreAside;                              // уже отодвинутое — обратно: ничего не изменилось
+        Result := FmtMessage(CustomMessage('FilesBusy'), [AsidePath(I)]);
+        Exit;
+      end;
+      Log('Moved aside: ' + AsideItem(I));
+    end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  A, B: Integer;
+begin
+  Preparing := True;
+  Result := '';
+  // программа открыта — закрыть её до замены файлов. RestartManager (CloseApplications) закрывает только
+  // открытую в этом же сеансе Windows; открытая в другом (второй пользователь, удалённый запуск установщика)
+  // держала файлы, и установка молча прерывалась. Закрываются все копии с этим именем — их файлы и меняем.
+  // Без /T (всё дерево процессов): обновление из программы запускает установщик её дочерним процессом —
+  // /T закрыл бы и сам установщик
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AutoPrintCode.exe', '', SW_HIDE, ewWaitUntilTerminated, A);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AutoPrintCodeWindow.exe', '', SW_HIDE, ewWaitUntilTerminated, B);
+  Log(Format('Closing running program: taskkill %d / %d (0 — was running, 128 — was not)', [A, B]));
+  if (A = 0) or (B = 0) then
+    Sleep(1500);   // Windows отпускает файлы закрытой программы не сразу
+  Result := MoveAside;
+end;
+
+procedure DeinitializeSetup;
+var
+  Target: String;
+  Code: Integer;
+begin
+  // дошли до установки, но не установили (ошибка, прервали) — прежнюю версию на место (откат Inno её не
+  // вернёт) и журнал установки на Рабочий стол: его можно прислать. Закрыли мастер раньше — ничего не случилось
+  if Preparing and not Finished then begin
+    RestoreAside;
+    // обновление из программы (/RELAUNCH=1) её закрыло, но не встало — запустить прежнюю версию, а не оставить
+    // человека без программы посреди урока
+    if WantRelaunch and FileExists(ExpandConstant('{app}\{#AppExe}')) then
+      ExecAsOriginalUser(ExpandConstant('{app}\{#AppExe}'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
+  end;
+  if Preparing and not Finished and (ExpandConstant('{log}') <> '') then begin
+    Target := ExpandConstant('{userdesktop}\{#AppName} — журнал установки.txt');
+    if FileCopy(ExpandConstant('{log}'), Target, False) and not WizardSilent then
+      MsgBox(FmtMessage(CustomMessage('InstallFailed'), [Target]), mbError, MB_OK);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code, N: Integer;
 begin
+  if CurStep = ssDone then
+    Finished := True;
+  if CurStep = ssPostInstall then
+    DropAside;                                     // новая версия на месте — отодвинутая прежняя не нужна
   if (CurStep = ssInstall) and not IsPortable then
     RemoveOldPrograms;
   // новая копия для всех поставлена — прежнюю «только для меня» убрать (её data\ остаётся: программа
