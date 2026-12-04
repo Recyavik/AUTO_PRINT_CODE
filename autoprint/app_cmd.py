@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -618,16 +619,33 @@ class AppCommands(QObject):
         self._ef.auto_import_legacy()
 
     def call_efir_launch(self, d: dict) -> dict:
-        """«Запустить»: start "" — сейчас, «ЧЧ:ММ» — в это время. Идёт другой эфир — заменить только с force
-        (страница спросила). → {ok, other}."""
+        """«Запустить»: start "" — сейчас, «ЧЧ:ММ» — в это время; date «ГГГГ-ММ-ДД» не сегодня — запланировать
+        (запустится сам); wait — начало по кнопке «Начать эфир сейчас». Идёт другой эфир — заменить только с force
+        (страница спросила). → {ok, other, planned}."""
         ef = self._ef
-        cur = ef.live_webinar()
         wid = str(d.get("id") or "")
+        start, wait = str(d.get("start") or ""), bool(d.get("wait"))
+        day = str(d.get("date") or "")
+        if day and day != datetime.now().strftime("%Y-%m-%d"):
+            from .efir.model import parse_hhmm
+            hm = parse_hhmm(start)
+            try:
+                at = datetime.strptime(day, "%Y-%m-%d").replace(hour=hm[0], minute=hm[1]) if hm else None
+            except ValueError:
+                at = None
+            ok = at is not None and ef.plan_launch(wid, at, wait)
+            self.app.publish_now()
+            return {"ok": bool(ok), "other": "", "planned": bool(ok)}
+        cur = ef.live_webinar()
         if cur is not None and cur.id != wid and not d.get("force"):
             return {"ok": False, "other": cur.title}
-        ok = ef.launch(wid, str(d.get("start") or ""), force=True)
+        ok = ef.launch(wid, start, force=True, wait=wait and bool(start))
         self.app.publish_now()
         return {"ok": bool(ok), "other": ""}
+
+    def cmd_efir_cancel_planned(self, _d: dict) -> None:
+        self._ef.cancel_planned()
+        self.app.publish_now()
 
     def cmd_efir_stop(self, _d: dict) -> None:
         self._ef.stop_live()

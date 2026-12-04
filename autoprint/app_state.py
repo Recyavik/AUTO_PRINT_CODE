@@ -182,13 +182,17 @@ def efir_state(app) -> dict:
     from .efir.model import ANIMATIONS, FONTS, PRESET_IMAGES
     ef = app.efir
     live = ef.store.live
+    pl = ef.store.planned
     looks = {lk.id: lk for lk in ef.store.looks}
     webinars = [{"id": w.id, "title": w.title, "start": w.start, "break_min": w.break_min, "look_id": w.look_id,
                  "look": looks[w.look_id].title if w.look_id in looks else "",
                  "schedule": [{"name": a.name, "min": a.min, "kind": a.kind or "", "demo": a.demo} for a in w.schedule],
                  "total": w.total_min, "live": bool(live and live.webinar_id == w.id)} for w in ef.store.visible()]
     return {"webinars": webinars, "looks": [_look_state(lk, ef, app.store.templates) for lk in ef.store.looks],
-            "live_id": live.webinar_id if live else "", "mode": ef.mode, "tab": ef.tab_status()[0],
+            "live_id": live.webinar_id if live else "", "mode": ef.mode,
+            "planned": ({"id": pl.webinar_id, "at_ms": int(pl.at.timestamp() * 1000), "wait": pl.wait,
+                         "title": ef.store.get(pl.webinar_id).title if ef.store.get(pl.webinar_id) else ""}
+                        if pl else None), "tab": ef.tab_status()[0],
             "tab_open": bool(ef.server.running and ef.clients > 0), "legacy_found": _legacy_found(ef),
             "imported_legacy": bool(ef.store.imported_legacy), "animations": [list(a) for a in ANIMATIONS],
             "bg_presets": [list(p) for p in PRESET_IMAGES], "own_images": _own_images(ef),
@@ -222,6 +226,9 @@ def app_state(app) -> dict:
         segs = app.efir.segments()
         cur = ag.current
         live = {"lesson_id": app.efir.live_lesson_id(), "webinar_id": w.id, "title": w.title, "phase": ag.phase,
+                # начало по кнопке: ждём её — плановое время (после него страница пишет «ждём начала +N»)
+                "wait": app.efir.waiting(),
+                "plan_ms": int(app.efir.store.live.anchor.timestamp() * 1000) if app.efir.waiting() else 0,
                 "index": ag.index, "count": len(segs), "name": cur.activity.name if cur is not None else "",
                 "ends_ms": int(cur.end.timestamp() * 1000) if cur is not None else 0,
                 "start_ms": int(ag.start.timestamp() * 1000) if ag.start else 0,

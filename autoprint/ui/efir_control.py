@@ -22,7 +22,7 @@ from ..efir.model import PRESET_NAMES
 from ..efir.model import (Look, Webinar, agenda_at, anchor_at, anchor_to_start_at, look_from_dict, norm_hhmm,
                           parse_hhmm, segments, webinar_from_dict)
 from ..efir.server import DEFAULT_PORT, BroadcastServer
-from ..efir.store import WebinarStore
+from ..efir.store import Planned, WebinarStore
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,7 @@ MODE_IDLE, MODE_EXERCISE, MODE_BREAK, MODE_SLIDE = "idle", "exercise", "break", 
 MODE_BLACK = "black"       # чёрный экран по щелчку учителя: ни фона, ни надписи (1.2.2)
 MODE_TIMER = "timer"       # 1.3: отсчёт на весь экран («3 минуты»), без задания
 MODE_TASK = "task"         # 1.3: задание ученикам и отсчёт рядом с ним
+PLANNED_ARM = timedelta(minutes=10)    # запланированный эфир запускается сам за столько до начала
 KEEP_LIVE_AFTER_END = timedelta(minutes=30)    # после конца повестки эфир ещё восстанавливается при запуске
 BREAK_HOLD_S = 60          # «когда время вышло» на экране — столько секунд, потом экран сам возвращается к фону
 TAB_REOPEN_S = 30          # сами открыли вкладку экрана учеников — столько секунд ждём, пока она подключится
@@ -286,21 +287,34 @@ class EfirController(QObject):
         live = self.store.live
         return self.store.get(live.webinar_id) if live else None
 
-    def segments(self):
+    def segments(self, now: datetime | None = None):
+        """Повестка идущего эфира. Ждёт кнопки «Начать» — начало не раньше «сейчас»: время старта прошло, а эфир
+        стоит на «до начала» — ни блок, ни перерыв, ни подсказки пульта сами не начинаются."""
         w, live = self.live_webinar(), self.store.live
-        return segments(w, live.anchor) if w and live else []
+        if not (w and live):
+            return []
+        # «сейчас» + доля секунды: ровно в эту секунду эфир ещё «до начала», а не первый блок
+        soon = ((now or datetime.now()) + timedelta(seconds=1)).replace(microsecond=0)
+        anchor = max(live.anchor, soon) if live.wait else live.anchor
+        return segments(w, anchor)
+
+    def waiting(self) -> bool:
+        return bool(self.store.live and self.store.live.wait)
 
     def agenda(self, now: datetime | None = None):
-        return agenda_at(self.segments(), now or datetime.now())
+        now = now or datetime.now()
+        return agenda_at(self.segments(now), now)
 
     def _may_replace(self, new_id: str) -> bool:
         """E9: идёт другой эфир — заменять его только с согласия (страница спросила и прислала force)."""
         cur = self.live_webinar()
         return cur is None or cur.id == new_id
 
-    def launch(self, wid: str, start: str | None = None, force: bool = False) -> bool:
+    def launch(self, wid: str, start: str | None = None, force: bool = False, wait: bool = False,
+               at: datetime | None = None) -> bool:
         """Запустить эфир по шаблону. start: "" — сейчас, "ЧЧ:ММ" — в это время (запоминается в шаблоне как
-        прошлое время старта), None — идущий эфир не трогать (иначе — сейчас). False — идёт другой эфир, а замену
+        прошлое время старта), None — идущий эфир не трогать (иначе — сейчас). at — точное начало (запланированный
+        эфир). wait — начало по кнопке «Начать эфир сейчас». False — идёт другой эфир, а замену
         не подтвердили (force), или шаблона нет."""
         w = self.store.get(wid)
         if not w or (not force and not self._may_replace(w.id)):
@@ -309,13 +323,17 @@ class EfirController(QObject):
         now = datetime.now().replace(microsecond=0)
         if start is None and live and live.webinar_id == wid:
             anchor = live.anchor                                  # тот же эфир — не сбиваем «сдвинуть на сейчас»
+            wait = live.wait
+        elif at is not None:
+            anchor = at
         elif start and parse_hhmm(start):
             anchor = anchor_at(start, now)
             w.start = norm_hhmm(start)
             self.store.put(w)
         else:
             anchor = now
-        self.store.set_live(wid, anchor)
+            wait = False                                          # «Сейчас» — уже начали
+        self.store.set_live(wid, anchor, wait)
         self._keep_black()
         self.webinar = w
         self.ensure_server()
@@ -411,7 +429,7 @@ class EfirController(QObject):
         if hhmm:
             w.start = norm_hhmm(hhmm)
             self.store.put(w)
-        self.store.set_live(w.id, anchor)
+        self.store.set_live(w.id, anchor, bool(hhmm) and self.waiting())   # новое плановое время — ждём кнопки и дальше
         self.live_changed.emit()
 
     def restore(self) -> None:
@@ -422,7 +440,8 @@ class EfirController(QObject):
                 self.publish()               # эфира нет — фон вместо «ждать»
             return
         end = live.anchor + timedelta(minutes=w.total_min)
-        if datetime.now() > end + KEEP_LIVE_AFTER_END or live.anchor.date() < datetime.now().date():
+        stale = datetime.now() > end + KEEP_LIVE_AFTER_END and not live.wait    # ждёт кнопки — сколько угодно
+        if stale or live.anchor.date() < datetime.now().date():
             self.store.set_live(None)        # вчерашний урок не завершили — снят; экран урока и учеников узнают
             if self.server.running:
                 self.publish()
@@ -441,8 +460,49 @@ class EfirController(QObject):
             self.mode = MODE_BLACK
         self.publish()
 
+    def _planned_changed(self) -> None:
+        self.live_changed.emit()
+        self.webinars_changed.emit()     # расписание на странице показывает «Запланирован…»
+
+    def plan_launch(self, wid: str, at: datetime, wait: bool = False) -> bool:
+        """«Запланировать»: эфир по шаблону wid начнётся в at (сам — за PLANNED_ARM до начала)."""
+        if self.store.get(wid) is None or at <= datetime.now():
+            return False
+        self.store.set_planned(Planned(wid, at.replace(second=0, microsecond=0), wait))
+        log.info("Эфир запланирован: %s на %s%s", wid, f"{at:%d.%m.%Y %H:%M}", " (начало по кнопке)" if wait else "")
+        self._planned_changed()
+        return True
+
+    def cancel_planned(self) -> None:
+        if self.store.planned is not None:
+            self.store.set_planned(None)
+            self._planned_changed()
+
+    def check_planned(self, now: datetime | None = None) -> None:
+        """Пора — запустить запланированный эфир. Идёт другой — подождать его конца; кончился бы — снять."""
+        pl = self.store.planned
+        if pl is None:
+            return
+        now = now or datetime.now()
+        w = self.store.get(pl.webinar_id)
+        if w is None or now >= pl.at + timedelta(minutes=w.total_min):
+            self.store.set_planned(None)
+            log.warning("Запланированный эфир пропущен: %s на %s", pl.webinar_id, f"{pl.at:%d.%m.%Y %H:%M}")
+            self.message.emit("Запланированный эфир пропущен: программа не работала в его время", True)
+            self._planned_changed()
+            return
+        if now < pl.at - PLANNED_ARM or (self.live_webinar() is not None and self.live_webinar().id != w.id):
+            return
+        self.store.set_planned(None)
+        self.webinars_changed.emit()
+        log.info("Запланированный эфир «%s» на %s — запущен", w.title, f"{pl.at:%H:%M}")
+        self.launch(w.id, force=True, wait=pl.wait, at=pl.at)
+        self.message.emit(f"Эфир «{w.title}» запущен по плану: начало в {pl.at:%H:%M}", False)
+
     def _tick(self) -> None:
-        """Раз в 5 с: «время вышло» перерыва постояло BREAK_HOLD_S — экран сам возвращается к фону (E6)."""
+        """Раз в 5 с: «время вышло» перерыва постояло BREAK_HOLD_S — экран сам возвращается к фону (E6);
+        запланированный эфир — не пора ли запускать."""
+        self.check_planned()
         if self.mode == MODE_BREAK and self.brk_left_paused is None and time.time() > self.brk_ends + BREAK_HOLD_S:
             self.show_background()
 

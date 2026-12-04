@@ -102,6 +102,41 @@ class SchedulesTest(EfirPage):
         self.assertTrue(self.wait_py(lambda: (self.app.efir.live_webinar() or Webinar()).id == self.w1.id))
         self.assertTrue(self.wait_js("location.hash === '#/efir/live'"))
 
+    def test_launch_planned_other_day(self):
+        """Дата не сегодня — «Запланировать»: эфир не запускается, под расписанием — «Запланирован… · Отменить»."""
+        from datetime import date, timedelta
+        self.go(f"#/efir/{self.w1.id}", "efir")
+        self.assertTrue(self.wait_js("!!document.querySelector('#launchBtn')"))
+        self.click("#launchBtn")
+        self.assertTrue(self.wait_js("!!document.querySelector('#launchDay')"))
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        self.js(f"(() => {{ const d = document.querySelector('#launchDay'); d.value = '{tomorrow}'; "
+                "d.dispatchEvent(new Event('change')); document.querySelector('#launchAt').value = '19:00'; })()")
+        self.assertEqual(self.js("document.querySelector('#launchGo').textContent.trim()"), "Запланировать")
+        self.click("#launchGo")
+        self.assertTrue(self.wait_py(lambda: self.app.efir.store.planned is not None))
+        self.assertIsNone(self.app.efir.live_webinar(), "другой день — не запускается сразу")
+        self.assertEqual(self.app.efir.store.planned.at.strftime("%Y-%m-%d %H:%M"), tomorrow + " 19:00")
+        self.assertTrue(self.wait_js("!!document.querySelector('#wplanned')", 6))
+        self.click("#plannedCancel")
+        self.assertTrue(self.wait_py(lambda: self.app.efir.store.planned is None))
+
+    def test_live_waits_for_button(self):
+        """Начало по кнопке: время прошло — «Ждём начала +…», кнопка «Начать эфир сейчас» запускает первый блок."""
+        from datetime import datetime, timedelta
+        self.app.efir.launch(self.w1.id, (datetime.now() - timedelta(minutes=3)).strftime("%H:%M"), wait=True)
+        self.app.publish_now()
+        self.go("#/efir/live", "efir")
+        self.assertTrue(self.wait_js("!!document.querySelector('#efirGoNow') && !document.querySelector('#efirGoNow').hidden", 6))
+        self.assertTrue(self.wait_js("document.querySelector('#efirLive').textContent.includes('Ждём начала')"))
+        self.assertRegex(self.js("document.querySelector('#efirLive .lb-time').textContent"), r"^\+\d+:\d\d$")
+        self.assertEqual(self.app.efir.agenda().phase, "before")
+        self.click("#efirGoNow")
+        self.assertTrue(self.wait_py(lambda: not self.app.efir.waiting()))
+        self.assertEqual(self.app.efir.agenda().phase, "live")
+        self.assertTrue(self.wait_js("document.querySelector('#efirGoNow').hidden", 6))
+        self.app.efir.stop_live()
+
     def test_launch_replaces_live_only_after_question(self):
         self.app.efir.launch(self.w2.id, "")
         self.app.publish_now()

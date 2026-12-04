@@ -42,6 +42,10 @@ def _ident_char(ch: str) -> bool:
 
 log = logging.getLogger(__name__)
 
+class _Cancelled(Exception):
+    """Печать остановили посреди служебных нажатий — поток выходит."""
+
+
 IDLE, COUNTDOWN, RUNNING, PAUSED, FINISHED = "idle", "countdown", "running", "paused", "finished"
 
 # окна, где почти всегда редактор кода с автоотступами: профиль «Блокнот» там удвоит отступы и скобки
@@ -161,6 +165,7 @@ class TypingEngine(QObject):
         # консоль не сообщает её честно
         self._keys_hwnd = 0
         self._layout = 0          # какую раскладку мы последней попросили
+        self._local = threading.local()   # поколение прогона у каждого потока печати своё
         self._layout_orig = 0     # вернуть по окончании
         self._profile = ""        # окно, выбранное у блока; пусто — как в настройках
         self._plain_warned: set[str] = set()   # где уже подсказали про профиль «Блокнот» (раз за запуск)
@@ -283,7 +288,7 @@ class TypingEngine(QObject):
         self._line_go.set()
         t = self._thread
         if t and t.is_alive() and t is not threading.current_thread():
-            t.join(1.0)
+            t.join(3.0)
         self._thread = None
         self._run.clear()
 
@@ -395,7 +400,8 @@ class TypingEngine(QObject):
         self._terminal = profile == PROFILE_TERMINAL or (profile == PROFILE_IDE and w.is_terminal_window(hwnd))
         if self._terminal and w.needs_real_keys(hwnd):
             if self._keys_hwnd != hwnd:
-                self._keys_hwnd, self._layout, self._layout_orig = hwnd, 0, w.window_layout(hwnd)
+                self._keys_hwnd, self._layout_orig = hwnd, w.window_layout(hwnd)
+            self._layout = 0      # после паузы раскладку могли сменить вручную — не полагаться на прежнюю
             if not next_line:
                 log.info("Windows PowerShell в консоли — печать клавишами раскладки")
         else:
@@ -430,6 +436,22 @@ class TypingEngine(QObject):
             self._wset(gen, PAUSED)
 
     def _worker(self, gen: int, delay: float, countdown: int) -> None:
+        self._local.gen = gen
+        try:
+            self._run_job(gen, delay, countdown)
+        except _Cancelled:
+            pass                                   # остановили посреди служебных нажатий
+        except Exception as e:                     # неожиданная ошибка — пауза, а не «печатает» навсегда
+            log.exception("Ошибка печати на %d/%d", self._pos, len(self._units))
+            self._pause_from_worker(gen, "ошибка печати")
+            self.message.emit(f"Ошибка печати: {e}")
+        finally:
+            try:
+                self._restore_layout()             # и после «Стоп» раскладка консоли возвращается
+            except Exception:
+                pass
+
+    def _run_job(self, gen: int, delay: float, countdown: int) -> None:
         self._dirty = self._last_ident = self._indent_pending = self._in_word = self._typed_on_line = False
         self._line_text = False
         target = self._prepare(gen, delay, countdown)
@@ -469,7 +491,7 @@ class TypingEngine(QObject):
                 waited = self._pos
                 if self._line_by_enter:
                     entered = self._pos
-                    time.sleep(self._gap() * 2)   # Enter уже в редакторе — дать ему вставить автоотступ
+                    self._gap_sleep(2)   # Enter уже в редакторе — дать ему вставить автоотступ
                 else:
                     # хоткей или кнопка «Дальше» — как продолжение после паузы: дождаться, пока отпустят
                     # Ctrl/Shift (иначе Enter уйдёт как Ctrl+Enter, а Shift+End — как Ctrl+Shift+End и
@@ -504,6 +526,8 @@ class TypingEngine(QObject):
                 self._pause_from_worker(gen, "ошибка ввода")
                 self.message.emit(f"Ошибка ввода: {e}")
                 continue
+            if not self._alive(gen):
+                return                             # остановили, пока печаталась единица — позицию не трогаем
             self._pos += 1
             self.progress.emit(unit.src_end, total)
             if not self._sleep(gen, self._delay_after(unit)):
@@ -541,7 +565,7 @@ class TypingEngine(QObject):
         swap = u.kind == "fast" or (u.kind == "char" and u.text not in OPENERS and u.text not in CLEAR_BEFORE)
         if swap:
             w.tap(w.VK_HOME, w.VK_SHIFT)
-            time.sleep(self._gap())
+            self._gap_sleep()
         else:   # Tab с выделением сдвинул бы строки, а скобка/кавычка — «обернула» бы выделение
             self._clear_indent()
 
@@ -567,7 +591,7 @@ class TypingEngine(QObject):
                 elif self._dirty:
                     if u.text in CLOSE_BRACKETS:
                         w.tap(w.VK_END, w.VK_SHIFT)   # выделить дописанное — скобка его заменит
-                        time.sleep(self._gap())
+                        self._gap_sleep()
                     else:
                         self._clear_right()  # кавычка с выделением «обернула» бы его
                 self._dirty = False
@@ -611,11 +635,11 @@ class TypingEngine(QObject):
                 if ide:
                     if s.esc_before_enter:
                         w.tap(w.VK_ESCAPE)
-                        time.sleep(self._gap())
+                        self._gap_sleep()
                     if self._indent_pending:
                         # пустая строка: автоотступ выделить — Enter заменит его, хвостов пробелов не будет
                         w.tap(w.VK_HOME, w.VK_SHIFT)
-                        time.sleep(self._gap())
+                        self._gap_sleep()
                     elif self._last_ident:
                         self._clear_right()   # закрыть подсказку: иначе Enter её примет; заодно хвост
                     elif self._typed_on_line:
@@ -625,12 +649,12 @@ class TypingEngine(QObject):
                         # Блокнот Windows 11 выделил бы Shift+End ещё и перенос строки — Enter заменил бы его,
                         # и следующая строка документа пропала бы под набранным текстом
                         w.tap(w.VK_END, w.VK_SHIFT)
-                        time.sleep(self._gap())
+                        self._gap_sleep()
                 w.tap(w.VK_RETURN)
                 self.sound.emit("enter")
             self._dirty = self._last_ident = self._in_word = self._typed_on_line = self._line_text = False
             if ide:
-                time.sleep(self._gap() * 2)  # дать редактору вставить автоотступ
+                self._gap_sleep(2)  # дать редактору вставить автоотступ
                 self._indent_pending = True   # уберём его перед первым символом новой строки
         elif u.kind == "cleanup":
             if ide:
@@ -644,35 +668,42 @@ class TypingEngine(QObject):
         """Стереть всё справа от курсора до конца строки и закрыть подсказки: Shift+End, пробел, Backspace.
         Безопасно и при пустом выделении (в отличие от Delete, который склеил бы строки)."""
         w.tap(w.VK_END, w.VK_SHIFT)
-        time.sleep(self._gap())
+        self._gap_sleep()
         w.type_char(" ")
-        time.sleep(self._gap())
+        self._gap_sleep()
         w.tap(w.VK_BACK)
-        time.sleep(self._gap())
+        self._gap_sleep()
         self._dirty = self._last_ident = self._in_word = False
 
     def _clear_indent(self) -> None:
         """Убрать автоотступ в начале строки: Shift+Home, пробел, Backspace."""
         w.tap(w.VK_HOME, w.VK_SHIFT)
-        time.sleep(self._gap())
+        self._gap_sleep()
         w.type_char(" ")
-        time.sleep(self._gap())
+        self._gap_sleep()
         w.tap(w.VK_BACK)
-        time.sleep(self._gap())
+        self._gap_sleep()
         self._indent_pending = False
 
     def _gap(self) -> float:
         return max(5, self.settings.key_gap_ms) / 1000
+
+    def _gap_sleep(self, mult: float = 1.0) -> None:
+        """Пауза между служебными нажатиями. Печать остановили («Стоп», «Сначала», другой блок) —
+        выходим сразу: иначе старый поток допечатал бы начатое вместе с новым и сдвинул позицию."""
+        time.sleep(self._gap() * mult)
+        if not self._alive(getattr(self._local, "gen", self._gen)):
+            raise _Cancelled
 
     def _fast(self, text: str, gen: int | None = None) -> None:
         for ch in text:
             if gen is not None and not self._alive(gen):
                 return   # стоп посреди длинного отступа — дальше не печатаем
             self._char(ch)
-            time.sleep(self._gap())
+            self._gap_sleep()
 
     def _char(self, ch: str) -> None:
-        if not self._keys_hwnd:
+        if not self._keys_hwnd or ord(ch[0]) > 0xFFFF:   # символ вне BMP клавишей не набрать — Юникодом
             w.type_char(ch)
             return
         # текущая раскладка, иначе первая, где есть такая клавиша (как человек переключает Alt+Shift)

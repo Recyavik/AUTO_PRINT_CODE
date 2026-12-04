@@ -39,13 +39,24 @@ function slots() {
   return out;
 }
 
-async function launch(w, start) {
+// «Начало — по моей кнопке» в окне запуска запоминается (только в этом окне программы)
+let byButton = false;
+try { byButton = localStorage.getItem("efir.byButton") === "1"; } catch (e) { /* нет хранилища — по умолчанию */ }
+const isoDay = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+
+async function launch(w, start, o = {}) {
   closePop();
+  const wait = !!(o.wait && start), date = o.date || "";
   try {
-    let r = await call({ cmd: "efir_launch", id: w.id, start });
+    let r = await call({ cmd: "efir_launch", id: w.id, start, wait, date });
+    if (r.planned) {
+      toast("Эфир «" + w.title + "» запланирован: " + date.split("-").reverse().join(".") + " в " + start + ". Программа запустит его сама за 10 минут до начала");
+      return;
+    }
+    if (!r.ok && date && date !== isoDay(new Date(now()))) { toast("Это время уже прошло — выберите позже", { warn: true }); return; }
     if (!r.ok && r.other) {
       if (!(await ask("Сейчас идёт «" + r.other + "». Завершить его и начать «" + w.title + "»?", { title: "Идёт эфир", ok: "Завершить и начать", danger: true }))) return;
-      r = await call({ cmd: "efir_launch", id: w.id, start, force: true });
+      r = await call({ cmd: "efir_launch", id: w.id, start, wait, date, force: true });
     }
     if (r.ok) go("#/efir/live");
   } catch (e) { fail(e); }
@@ -54,14 +65,23 @@ async function launch(w, start) {
 function launchPanel(anchor, w) {
   const at = h("input", { class: "inp mono", type: "time", id: "launchAt", "aria-label": "Начать в это время" });
   at.value = w.start || slots()[0];
-  const goBtn = btn("Начать", { kind: "primary", onClick: () => at.value && launch(w, at.value) });
+  const today = isoDay(new Date(now()));
+  const day = h("input", { class: "inp mono", type: "date", id: "launchDay", min: today, "aria-label": "День эфира" });
+  day.value = today;
+  const wait = toggle("Начало — по моей кнопке", byButton, (v) => { byButton = v; try { localStorage.setItem("efir.byButton", v ? "1" : "0"); } catch (e) { /* не запомнится */ } },
+    "до времени — «до начала», дальше ждём, пока не нажмёте «Начать эфир сейчас»");
+  wait.id = "launchWait";
+  const goBtn = btn("Начать", { kind: "primary", onClick: () => at.value && launch(w, at.value, { wait: byButton, date: day.value }) });
   goBtn.id = "launchGo";
+  const syncGo = () => { goBtn.textContent = day.value && day.value !== today ? "Запланировать" : "Начать"; };
+  day.addEventListener("change", syncGo);
   at.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); goBtn.click(); } });
-  const b = (cls, text, start, hint) => { const x = btn(text, { cls, onClick: () => launch(w, start) }); if (hint) x.title = hint; return x; };
+  const b = (cls, text, start, hint) => { const x = btn(text, { cls, onClick: () => launch(w, start, { wait: byButton }) }); if (hint) x.title = hint; return x; };
   const row = h("div", { class: "lrow" }, b("lnow", "Сейчас", ""), ...slots().map((t) => b("lslot mono", t, t)));
   const past = w.start && !slots().includes(w.start) ? b("lpast", "Как в прошлый раз · " + w.start, w.start) : null;
   popover(anchor, h("div", { class: "launchpanel" }, h("div", { class: "phead" }, "Запустить «" + w.title + "»"), row, past,
-    h("div", { class: "zrow" }, at, goBtn), h("p", { class: "meta" }, "До начала таймер считает «до начала». Время из прошлого (в пределах 6 часов) — эфир уже идёт.")),
+    h("div", { class: "zrow" }, day, at, goBtn), wait,
+    h("p", { class: "meta" }, "До начала таймер считает «до начала». Время из прошлого (в пределах 6 часов) — эфир уже идёт. Другой день — эфир запланируется: программа (можно в трее) запустит его сама за 10 минут до начала.")),
   { focus: false });
 }
 
@@ -161,9 +181,18 @@ function detail(box, w) {
   lookSel.id = "wlookSel";
   const lkEdit = h("button", { class: "linkbtn", type: "button" }, "Изменить оформление");
   lkEdit.addEventListener("click", () => w.look_id && go("#/efir/looks/" + w.look_id));
+  const pl = ef().planned;
+  let planned = null;
+  if (pl && pl.id === w.id) {
+    const d = new Date(pl.at_ms);
+    const cancel = h("button", { class: "linkbtn", type: "button", id: "plannedCancel" }, "Отменить");
+    cancel.addEventListener("click", () => send({ cmd: "efir_cancel_planned" }));
+    planned = h("p", { class: "meta", id: "wplanned" }, "⏰ Запланирован: " + d.toLocaleDateString("ru-RU") + " в " + clockAt(pl.at_ms)
+      + (pl.wait ? " · начало по кнопке" : "") + " — программа запустит эфир сама за 10 минут до начала. ", cancel);
+  }
   box.append(h("div", { id: "wdetail", class: "wdetail" },
     h("div", { class: "wdh" }, h("div", { class: "wdt" }, h("h2", { class: "wtitle" }, w.title), h("span", { class: "meta wmeta" }, metaText(w) + " · начало " + w.start)),
-      launchBtn, edit, more),
+      launchBtn, edit, more), planned,
     h("h3", { class: "efh3" }, "Повестка"), agenda,
     h("div", { class: "wlooks" }, h("div", { class: "wlh" }, h("h3", { class: "efh3" }, "Оформление"), lookSel, lkEdit), lookThumbs(lk))));
 }
@@ -571,13 +600,33 @@ function liveView(box) {
       { label: "Начать эфир сейчас / заново", hint: "с первого блока", on: () => send({ cmd: "efir_start_block", index: 0 }) },
     ], { align: "left" });
   }
+  const goNow = btn("Начать эфир сейчас", { kind: "primary", icon: "play", onClick: () => send({ cmd: "efir_start_block", index: 0 }) });
+  goNow.id = "efirGoNow";
+  tip(goNow, "Первый блок — с этой секунды, расписание — от неё");
   box.append(h("div", { id: "efirLive", class: "efirlive" },
     h("div", { class: "lstrip" }, status, scr, h("span", { class: "spacer" }), tab, openTab, end),
-    h("div", { class: "lmain" }, h("div", { class: "lboard" }, label, time, name, bar, next, demo, clock), agenda)));
+    h("div", { class: "lmain" }, h("div", { class: "lboard" }, label, time, name, bar, next, demo, clock, goNow), agenda)));
   function tick() {
     const lv = S.live;
-    const segs = (lv && lv.segments) || [];
     const t = now();
+    let segs = (lv && lv.segments) || [];
+    goNow.hidden = !(lv && lv.wait);
+    if (lv && lv.wait && segs.length) {
+      // ждём кнопки: повестка — от «сейчас», если плановое время прошло (с сервера она приходит раз в несколько секунд)
+      const shift = Math.max(0, t - segs[0].start_ms);
+      segs = segs.map((s) => ({ ...s, start_ms: s.start_ms + shift, end_ms: s.end_ms + shift }));
+      if (t >= lv.plan_ms) {
+        label.textContent = "Ждём начала";
+        time.textContent = "+" + mmss((t - lv.plan_ms) / 1000);
+        time.classList.remove("red");
+        name.textContent = lv.title;
+        next.textContent = "По плану было в " + clockAt(lv.plan_ms) + ". Расписание пойдёт от нажатия «Начать эфир сейчас»";
+        bar.hidden = true; demo.textContent = "";
+        clock.textContent = "Сейчас " + clockAt(t) + " · первым: " + segs[0].name;
+        drawAgenda(segs, -1);
+        return;
+      }
+    }
     if (!segs.length) { label.textContent = "Нет эфира"; time.textContent = ""; name.textContent = ""; next.textContent = ""; demo.textContent = ""; clock.textContent = ""; agenda.replaceChildren(); return; }
     let idx = segs.findIndex((s) => s.start_ms <= t && t < s.end_ms);
     const cur = idx >= 0 ? segs[idx] : null;
@@ -597,17 +646,20 @@ function liveView(box) {
     demo.textContent = cur ? (cur.demo === "on" ? "Демонстрация ВКЛ" : cur.demo === "off" ? "Демонстрация ВЫКЛ" : "") : "";
     demo.className = "lb-demo " + (cur ? cur.demo : "");
     clock.textContent = "Сейчас " + clockAt(t) + " · эфир " + clockAt(segs[0].start_ms) + "–" + clockAt(segs[segs.length - 1].end_ms);
-    const key = JSON.stringify(segs.map((s) => [s.name, s.start_ms])) + idx;
+    drawAgenda(segs, idx);
+    const mode = ef().mode || "idle";
+    for (const [b, m] of [[sBg, "idle"], [sBlack, "black"], [sEx, "exercise"], [sBrk, "break"]]) b.setAttribute("aria-pressed", String(mode === m));
+    tab.textContent = ef().tab || "";
+    openTab.hidden = !!ef().tab_open;
+  }
+  function drawAgenda(segs, idx) {
+    const key = JSON.stringify(segs.map((s) => [s.name, clockAt(s.start_ms)])) + idx;
     if (agenda.dataset.k !== key) {
       agenda.dataset.k = key;
       clear(agenda);
       segs.forEach((s, i) => agenda.append(h("div", { class: "la-row" + (i === idx ? " cur" : i < idx ? " past" : "") + (s.kind ? " k-" + s.kind : "") },
         h("span", { class: "t mono" }, clockAt(s.start_ms)), h("span", { class: "n" }, s.name), h("span", { class: "m mono" }, Math.round((s.end_ms - s.start_ms) / 60000) + " мин"))));
     }
-    const mode = ef().mode || "idle";
-    for (const [b, m] of [[sBg, "idle"], [sBlack, "black"], [sEx, "exercise"], [sBrk, "break"]]) b.setAttribute("aria-pressed", String(mode === m));
-    tab.textContent = ef().tab || "";
-    openTab.hidden = !!ef().tab_open;
   }
   tick();
   const timer = setInterval(tick, 1000);
@@ -684,7 +736,7 @@ export function efirView(root, r) {
     update: () => {
       if (sub && sub.update) sub.update();
       // список и выбранное перерисовываются, когда поменялись данные (не во время правки)
-      const key = JSON.stringify([webinars(), looks().map((l) => [l.id, l.title, l.users, l.outside, l.exercises, l.background]), ef().live_id]);
+      const key = JSON.stringify([webinars(), looks().map((l) => [l.id, l.title, l.users, l.outside, l.exercises, l.background]), ef().live_id, ef().planned]);
       if (key !== sig) { const first = !sig; sig = key; if (!first && !(E && E.dirty) && !(lastR.parts[1] === "live")) show(lastR); }
     },
     destroy: () => { if (sub && sub.destroy) sub.destroy(); E = null; },

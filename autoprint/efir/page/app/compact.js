@@ -39,9 +39,14 @@ export function sizeOf(w, hgt) {
 
 function board() {
   const lv = S.live;
-  const segs = (lv && lv.segments) || [];
+  let segs = (lv && lv.segments) || [];
   if (!segs.length) return { kind: "none", segs: [] };
   const t = now();
+  if (lv.wait) {   // начало по кнопке: плановое время прошло — повестка от «сейчас», ждём нажатия
+    const shift = Math.max(0, t - segs[0].start_ms);
+    segs = segs.map((s) => ({ ...s, start_ms: s.start_ms + shift, end_ms: s.end_ms + shift }));
+    if (t >= lv.plan_ms) return { kind: "wait", segs, idx: -1, next: segs[0], late: (t - lv.plan_ms) / 1000 };
+  }
   if (t < segs[0].start_ms) return { kind: "before", segs, idx: -1, next: segs[0], left: (segs[0].start_ms - t) / 1000 };
   if (t >= segs[segs.length - 1].end_ms) return { kind: "after", segs, idx: segs.length };
   const i = Math.max(0, segs.findIndex((s) => s.start_ms <= t && t < s.end_ms));
@@ -186,6 +191,10 @@ function tick() {
     set(B.label, "До начала"); set(B.time, mmss(b.left)); set(B.sub, ""); set(B.name, lv.title || "");
     set(B.clock, "начало " + clockAt(b.next.start_ms) + " · сейчас " + clockAt(now()));
     set(B.next, "Первым · " + (b.next.name || "Этап") + " · " + durText(mins(b.next)));
+  } else if (b.kind === "wait") {
+    set(B.label, "Ждём начала"); set(B.time, "+" + mmss(b.late)); set(B.sub, ""); set(B.name, lv.title || "");
+    set(B.clock, "по плану " + clockAt(lv.plan_ms) + " · сейчас " + clockAt(now()));
+    set(B.next, "Первым · " + (b.next.name || "Этап") + " · начать — «Эфир» → «Начать эфир сейчас»");
   } else if (b.kind === "after") {
     set(B.label, "Эфир завершён"); set(B.time, ""); set(B.sub, ""); set(B.name, lv.title || ""); set(B.clock, "сейчас " + clockAt(now())); set(B.next, "");
   } else {

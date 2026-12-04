@@ -495,6 +495,21 @@ class ImportersTest(unittest.TestCase):
         back = import_ipynb(str(path))
         self.assertEqual([(b.type, b.text) for b in back.blocks], [(b.type, b.text) for b in t.blocks])
 
+    def test_ipynb_runs_in_jupyter(self):
+        """Ядро Python задано, язык — по большинству блоков; блок на другом языке — raw (его не запускают), но
+        обратно возвращается блоком кода со своим языком."""
+        t = Template("t", [Block(BLOCK_CODE, "print(1)"), Block(BLOCK_CODE, "вывод: 1", lang="text"),
+                           Block(BLOCK_CODE, "x = 2")])
+        path = self.dir / "run.ipynb"
+        export_ipynb(t, str(path))
+        nb = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(nb["metadata"]["kernelspec"]["name"], "python3")
+        self.assertEqual(nb["metadata"]["language_info"]["name"], "python", "не по последнему блоку")
+        self.assertEqual([c["cell_type"] for c in nb["cells"]], ["code", "raw", "code"])
+        back = import_ipynb(str(path))
+        self.assertEqual([(b.type, b.lang, b.text) for b in back.blocks],
+                         [(BLOCK_CODE, "python", "print(1)"), (BLOCK_CODE, "text", "вывод: 1"), (BLOCK_CODE, "python", "x = 2")])
+
     def test_ipynb_raw_and_unknown_cells(self):
         path = self.dir / "cells.ipynb"
         cells = [{"cell_type": "raw", "source": "x"}, {"cell_type": "heading", "source": "?"},

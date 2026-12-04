@@ -10,9 +10,9 @@
 Код набирается в VS Code, Jupyter, Colab или Блокнот с позиции курсора, в заданном темпе
 и со звуком настоящей клавиатуры. Вы объясняете — код набирается.
 
-[![Скачать](https://img.shields.io/badge/Скачать-Установщик%20для%20Windows-E9A72C?style=for-the-badge)](https://github.com/DanT2000/AUTO_PRINT_CODE/releases/latest)
+[![Скачать](https://img.shields.io/badge/Скачать-Установщик%20для%20Windows-E9A72C?style=for-the-badge)](https://github.com/Recyavik/AUTO_PRINT_CODE/releases/latest)
 
-[![Версия](https://img.shields.io/github/v/release/DanT2000/AUTO_PRINT_CODE?label=версия&color=E9A72C&style=flat-square)](https://github.com/DanT2000/AUTO_PRINT_CODE/releases/latest)
+[![Версия](https://img.shields.io/github/v/release/Recyavik/AUTO_PRINT_CODE?label=версия&color=E9A72C&style=flat-square)](https://github.com/Recyavik/AUTO_PRINT_CODE/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-8A8A94?style=flat-square)](#установка)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-8A8A94?style=flat-square)](#из-исходников)
 
@@ -121,7 +121,7 @@
 
 ### Установщик (рекомендуется)
 
-Скачайте `AutoPrintCode-X.Y.Z-Setup.exe` со страницы [последнего выпуска](https://github.com/DanT2000/AUTO_PRINT_CODE/releases/latest)
+Скачайте `AutoPrintCode-X.Y.Z-Setup.exe` со страницы [последнего выпуска](https://github.com/Recyavik/AUTO_PRINT_CODE/releases/latest)
 и запустите. Сначала Windows спросит, для кого ставить:
 
 - **Для всех пользователей** (по умолчанию) — в `C:\Program Files\AutoPrintCode`, нужны права
@@ -165,7 +165,7 @@ Windows.
 Нужны Windows, Python 3.10+ и Node.js 22 (для окна программы — Electron).
 
 ```
-git clone https://github.com/DanT2000/AUTO_PRINT_CODE.git
+git clone https://github.com/Recyavik/AUTO_PRINT_CODE.git
 cd AUTO_PRINT_CODE
 pip install -r requirements.txt
 cd window && npm ci && cd ..   # окно программы (Electron), один раз
@@ -428,6 +428,14 @@ Alt или Win; F-клавиши — можно и без них). Они гло
 **Время начала в расписании не хранится:** «Запустить» спрашивает его — «Сейчас», ближайшие :00/:30, прошлое
 время этого расписания или своё. До начала таймер считает «до начала», потом идёт по расписанию; начало можно
 поправить на ходу. Время «20:00», набранное в 20:10, — это сегодняшний урок, который уже идёт, а не завтрашний.
+
+**Другой день — «Запланировать».** В окне «Запустить» есть дата: если выбрать не сегодня, эфир запланируется
+(под расписанием — «⏰ Запланирован… · Отменить»), и программа запустит его сама за 10 минут до начала — она должна
+работать, можно в трее. Если в это время идёт другой эфир, запланированный ждёт его завершения.
+
+**«Начало — по моей кнопке»** (переключатель там же, запоминается). До времени начала — «до начала», а дальше эфир
+стоит: «Ждём начала +02:30», блоки, перерывы и пульт сами не идут. Кнопка **«Начать эфир сейчас»** на табло (или
+«Начать эфир сейчас / заново» в меню статуса) — первый блок с этой секунды, расписание — от неё.
 
 - **Экран учеников — вкладка браузера.** «Открыть» открывает `http://127.0.0.1:8791/`. Её держат открытой
   и захватывают в демонстрации (вкладка передаётся со звуком). Один щелчок по вкладке в начале — браузер
@@ -795,6 +803,22 @@ issue с описанием; zip приложите к нему).
 <img src="docs/images/report.png" width="640" alt="Лист «Сообщить об ошибке»">
 </div>
 
+## Таймер вебинара и установка для коллег
+
+**«Таймер вебинара»** — отдельная программа для эфира по повестке с заставками прямо на мониторе демонстрации
+(перерыв, зарядка для глаз, экстренный занавес по Scroll Lock) — папка [`webinar_timer/`](webinar_timer/README.md).
+Она работает рядом с AutoPrintCode; «Эфир» внутри AutoPrintCode — другой путь (экран учеников вкладкой браузера),
+им можно пользоваться вместо таймера, но таймер установщик AutoPrintCode сам не удаляет.
+
+В папке `INSTALL` — общий мастер **«Установка — инструменты 1Т <дата>.exe»** с галочками: «Таймер вебинара»,
+AutoPrintCode, AutoPrintCode Веб. Каждая программа ставится без прав администратора (AutoPrintCode — «только для
+меня»), обновляется и удаляется отдельно; данные (`data`) обновление не трогает.
+
+Собрать всё заново (нужны Python, Node.js и Inno Setup 6): `python tools/build_suite.py --all`
+(по одной: `tools/build_webinar_dist.py`, `build_exe.bat`, `tools/build_autoprint_web_dist.py`).
+Перед сборкой каждой программы прогоняются её тесты. Выпуск таймера — тег `webinar-vX.Y.Z` и файл
+`build/webinar/webinar-timer-update-X.Y.Z.exe` в релизе (AutoPrintCode такие теги пропускает).
+
 ## Сборка exe и выпуск
 
 Собранной программе Python не нужен: это папка `AutoPrintCode\` с `AutoPrintCode.exe`, библиотеками
@@ -857,6 +881,10 @@ build_exe.bat
 python tools/check.py          # тесты Python, эталоны, типы и тесты веб-версии
 python tools/check.py --ui     # плюс сквозной тест страницы в Chrome/Edge без окна
 ```
+
+Код своих уроков — тем же путём, что и у учеников: `python tools/check_notebooks.py [templates.json] [--keep ПАПКА]`
+экспортирует каждый урок в тетрадку и выполняет её ячейки по порядку, как «Запустить всё» в Jupyter. Тетрадки из
+«Экспорта» запускаются сразу: ядро Python в них указано, а блоки на другом языке (например, «текст») — raw-ячейки.
 
 - `tests/test_app_shell.py` — окно программы (Electron) по-настоящему, но невидимо (`--autoprint-hidden=1`): где
   тянуть окно (ответ Windows на WM_NCHITTEST), маленький режим, PDF, ссылки наружу, перезапуск после сбоя;

@@ -19,7 +19,9 @@ import { typingText } from "../shared/textprint.ts";
 import { Engine } from "./engine.ts";
 import { InputHooks } from "./input.ts";
 import { log, LOG_FILE } from "./log.ts";
+import { enableDpiAwareness, findPageWindow, identifyMonitors, listMonitors, placeWindow } from "./screens.ts";
 import { DATA_DIR, Store, WEB_DIR } from "./store.ts";
+import { checkUpdate, installUpdate } from "./update.ts";
 import * as w from "./win32.ts";
 
 const PORT = Number(process.env.AUTOPRINT_PORT || 8790);
@@ -55,6 +57,8 @@ function hardExit(): never {
 }
 process.on("unhandledRejection", (e) => log("error", `Необработанное исключение: ${(e as Error)?.stack ?? e}`));
 
+enableDpiAwareness();   // координаты мониторов — в настоящих пикселях (масштаб 150–225 %)
+
 if (process.platform !== "win32") {
   console.error("Помощник AutoPrintCode работает только в Windows (использует WinAPI SendInput).");
   process.exit(1);
@@ -74,7 +78,11 @@ let engine!: Engine;
 let input!: InputHooks;
 const clients = new Set<WebSocket>();
 let hotkeysFailed = "";
-type Job = { tid: string; bid: string; base: number; text: string; profile: string };
+// units — настройки, из которых строятся единицы печати: сменили их на паузе — это уже другое задание
+type Job = { tid: string; bid: string; base: number; text: string; profile: string; units: string };
+
+const unitsKey = () => JSON.stringify([s.profile, s.tab_width, s.indent_with_tab, s.fast_indent, s.human_typing,
+  s.typo_per_100_words, s.think_pause_s]);
 let job: Job | null = null;
 
 function send(ws: WebSocket, msg: ServerMsg): void {
@@ -95,13 +103,36 @@ function engineStatus(): EngineStatus {
 
 const notify = (text: string, level: "info" | "warn" = "info") => broadcast({ t: "notify", text, level });
 
-let hotkeysPaused = false;
+// страницы, у которых открыто окно настроек: пока есть хоть одна — хоткеи отпущены (их можно нажать в поле)
+const hotkeysPausedBy = new Set<WebSocket>();
 let appliedBindings = "";
+// Хоткеи держатся, только пока открыта страница: помощник работает без окна, и иначе, закрыв окно,
+// не понять, почему хоткеи заняты (например, для настольной версии). Посреди печати — не отпускаем.
+let pageOpen = false;
+let pageTimer: NodeJS.Timeout | null = null;
+
+function refreshPageOpen(): void {
+  if (pageTimer) clearTimeout(pageTimer);
+  pageTimer = null;
+  if (clients.size > 0) {
+    if (!pageOpen) { pageOpen = true; applySettings(); }
+    return;
+  }
+  if (!pageOpen) return;
+  // окно закрыли (или страницу перезагружают) — подождать пару секунд, не печатается ли сейчас
+  pageTimer = setTimeout(() => {
+    pageTimer = null;
+    if (clients.size > 0 || engine.busy) return;   // вернулись или печать идёт — держим; проверим при остановке
+    pageOpen = false;
+    applySettings();
+    log("info", "Окно AutoPrintCode закрыто — хоткеи освобождены (откроете окно — займутся снова)");
+  }, 3000);
+}
 
 function applySettings(): void {
   engine.setSettings(s);
   // хоткеи перерегистрируются, только если они изменились (ползунок громкости шлёт настройки на каждом шаге)
-  const bindings = hotkeysPaused ? {} : Object.fromEntries(HOTKEYS.map(([k]) => [k, String(s[k] ?? "")]));
+  const bindings = hotkeysPausedBy.size > 0 || !pageOpen ? {} : Object.fromEntries(HOTKEYS.map(([k]) => [k, String(s[k] ?? "")]));
   const key = JSON.stringify(bindings);
   if (key === appliedBindings) return;
   appliedBindings = key;
@@ -123,11 +154,11 @@ function jobForArmed(): Job | null {
   const block = a.t.blocks.find((b) => b.id === a.bid)!;
   const [text, base] = typingText(a.t, block, s);
   if (!text.trim()) return null;
-  return { tid: a.t.id, bid: block.id, base, text, profile: block.profile in PROFILES ? block.profile : "" };
+  return { tid: a.t.id, bid: block.id, base, text, profile: block.profile in PROFILES ? block.profile : "", units: unitsKey() };
 }
 
 const sameJob = (a: Job | null) => !!(a && job && a.tid === job.tid && a.bid === job.bid && a.base === job.base &&
-  a.text === job.text && a.profile === job.profile);
+  a.text === job.text && a.profile === job.profile && a.units === job.units);
 
 function loadJob(j: Job): void {
   job = j;
@@ -237,6 +268,7 @@ function startServices(): void {
       case "state":
         if (ev.state === "running" && s.guard_enabled) input.arm();
         else input.disarm();
+        if (!engine.busy && clients.size === 0) refreshPageOpen();   // печать кончилась при закрытом окне
         broadcast({ t: "engine", engine: engineStatus() });
         break;
       case "progress":
@@ -306,8 +338,20 @@ function onClient(ws: WebSocket, msg: ClientMsg): void {
       setAutostart(msg.on);
       broadcast({ t: "autostart", on: getAutostart() });
       break;
+    case "identifyMonitors":
+      identifyMonitors();
+      break;
+    case "placeWindow":
+      // только окно, где открыта сама страница (своё окно приложения, метка token в заголовке):
+      // окно браузера с другими вкладками — например, с демонстрацией — не трогаем никогда
+      if (s.start_screen && msg.token) {
+        const label = placeWindow(findPageWindow(OWN_TITLE_MARK, msg.token), s.start_screen);
+        if (label) log("info", `Окно страницы перенесено: ${label}`);
+      }
+      break;
     case "pauseHotkeys":
-      hotkeysPaused = msg.on;
+      if (msg.on) hotkeysPausedBy.add(ws);
+      else hotkeysPausedBy.delete(ws);
       applySettings();
       break;
   }
@@ -366,6 +410,22 @@ const server = http.createServer((req, res) => {
     void shutdown();
     return;
   }
+  if (p === "/api/update") {   // есть ли версия новее (GitHub Releases) и можно ли поставить её кнопкой
+    void checkUpdate(VERSION).then((info) =>
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" })
+        .end(JSON.stringify(info)));
+    return;
+  }
+  // свой заголовок с чужого сайта без разрешения CORS не отправить — поставить обновление может только страница
+  if (p === "/api/update/install" && req.method === "POST") {
+    if (req.headers["x-autoprint-update"] !== "1") return void res.writeHead(403).end("Forbidden");
+    installUpdate().then(() => {
+      res.writeHead(200).end("ok");
+      log("info", "Ставится обновление — помощник завершается, установщик запустит новую версию");
+      setTimeout(() => void shutdown(), 500);
+    }, (e: Error) => res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" }).end(e.message));
+    return;
+  }
   if (p.startsWith("/sounds/") && serveFile(res, SOUNDS, p.slice("/sounds/".length))) return;
   if (p === "/api/log") {
     res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
@@ -387,8 +447,9 @@ wss.on("error", () => {});
 
 wss.on("connection", (ws) => {
   clients.add(ws);
+  refreshPageOpen();
   send(ws, { t: "hello", version: VERSION, settings: s, templates: store.templates, engine: engineStatus(), hotkeysFailed,
-    autostart: getAutostart() });
+    autostart: getAutostart(), monitors: listMonitors().map(({ id, label }) => ({ id, label })) });
   if (store.warning) send(ws, { t: "notify", text: store.warning, level: "warn" });
   ws.on("error", (e) => log("warn", `Соединение со страницей: ${e.message}`));
   ws.on("message", (data) => {
@@ -400,8 +461,8 @@ wss.on("connection", (ws) => {
   });
   ws.on("close", () => {
     clients.delete(ws);
-    if (hotkeysPaused) {   // страница закрылась с открытыми настройками — вернуть хоткеи
-      hotkeysPaused = false;
+    refreshPageOpen();
+    if (hotkeysPausedBy.delete(ws)) {   // страница закрылась с открытыми настройками — вернуть хоткеи
       applySettings();
     }
   });
@@ -453,13 +514,42 @@ function installedAppShortcut(): string | null {
   return null;
 }
 
-/** Открыть страницу: установленным приложением (своё окно и значок), иначе — вкладкой браузера. */
+// браузеры на Chromium: умеют --app — своё окно без вкладок и адресной строки
+const APP_BROWSERS = new Set(["chrome.exe", "msedge.exe", "browser.exe", "brave.exe", "vivaldi.exe", "chromium.exe"]);
+
+function regValue(key: string, name?: string): string {
+  try {
+    const out = execFileSync("reg", ["query", key, ...(name ? ["/v", name] : ["/ve"])],
+      { windowsHide: true, encoding: "utf-8", stdio: "pipe" });
+    return /REG_(?:EXPAND_)?SZ\s+(.*)$/m.exec(out)?.[1]?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** Браузер для отдельного окна AutoPrintCode: браузер по умолчанию, если он на Chromium
+ *  (Яндекс, Chrome, Edge…), иначе Edge — он есть в Windows всегда. null — не нашли. */
+export function appBrowser(): string | null {
+  const progId = regValue(String.raw`HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice`, "ProgId");
+  const cmd = progId ? regValue("HKCR\\" + progId + "\\shell\\open\\command") : "";
+  const exe = /^"([^"]+)"/.exec(cmd)?.[1] ?? cmd.split(" ")[0];
+  if (exe && APP_BROWSERS.has(path.basename(exe).toLowerCase()) && fs.existsSync(exe)) return exe;
+  for (const base of [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA]) {
+    const edge = path.join(base ?? "", "Microsoft", "Edge", "Application", "msedge.exe");
+    if (base && fs.existsSync(edge)) return edge;
+  }
+  return null;
+}
+
+/** Открыть страницу в своём окне (не вкладкой в уже открытом браузере — там может идти демонстрация):
+ *  установленное приложение, иначе браузер на Chromium с --app, иначе — как обычную ссылку. */
 function openBrowser(): void {
-  const target = installedAppShortcut() ?? URL_SELF;
-  // explorer.exe открывает ссылку или ярлык как двойной щелчок — работает и из помощника без окна
-  // (cmd /c start со скрытым окном из процесса без консоли страницу не открывал)
-  log("info", `Открываю ${target}`);
-  const p = spawn("explorer.exe", [target], { detached: true, stdio: "ignore" });
+  const shortcut = installedAppShortcut();
+  const browser = shortcut ? null : appBrowser();
+  // explorer.exe открывает ярлык или ссылку как двойной щелчок — работает и из помощника без окна
+  const [exe, args] = browser ? [browser, [`--app=${URL_SELF}`]] : ["explorer.exe", [shortcut ?? URL_SELF]];
+  log("info", `Открываю ${URL_SELF}: ${browser ? `${path.basename(browser)} --app` : shortcut ? "установленное приложение" : "ссылкой"}`);
+  const p = spawn(exe, args, { detached: true, stdio: "ignore" });
   p.on("error", (e) => log("error", `Не удалось открыть страницу: ${e.message}`));
   p.unref();
 }

@@ -4,7 +4,7 @@ import {
   BLOCK_CODE, BLOCK_MARKDOWN, type Block, codeBlocks, freshIds, makeBlock, makeTemplate, type Template, templateFrom,
 } from "./model.ts";
 
-type Cell = [kind: "markdown" | "code", text: string, meta?: { role?: string; title?: string }];
+type Cell = [kind: "markdown" | "code", text: string, meta?: { role?: string; title?: string; lang?: string }];
 
 const nl = (s: string) => s.replace(/\r\n?/g, "\n");
 const stem = (name: string) => name.replace(/\.[^.]+$/, "");
@@ -15,7 +15,7 @@ function build(title: string, cells: Cell[], lang: string): Template {
   for (const [kind, text, meta = {}] of cells) {
     if (!text.trim()) continue;
     blocks.push(makeBlock(kind === "markdown" ? BLOCK_MARKDOWN : BLOCK_CODE, text,
-      { lang, role: meta.role || "text", title: meta.title || "" }));
+      { lang: meta.lang || lang, role: meta.role || "text", title: meta.title || "" }));
   }
   return makeTemplate(title, blocks);
 }
@@ -25,15 +25,18 @@ function cellText(cell: Record<string, unknown>): string {
   return nl(Array.isArray(src) ? src.join("") : String(src)).replace(/\n+$/, "");
 }
 
-export function importIpynb(name: string, content: string): Template {
+function importIpynb(name: string, content: string): Template {
   const nb = JSON.parse(content);
   if (!Array.isArray(nb.cells)) throw new Error("Это не тетрадка Jupyter (нет поля cells). Поддерживается формат nbformat 4.");
   const meta = nb.metadata ?? {};
   const lang = String(meta.language_info?.name || meta.kernelspec?.language || "python").toLowerCase();
   const cells: Cell[] = [];
   for (const c of nb.cells) {
+    const own = c.metadata?.autoprintcode ?? {};
     if (c.cell_type === "markdown" || c.cell_type === "code") {
-      cells.push([c.cell_type, cellText(c), c.metadata?.autoprintcode ?? {}]);
+      cells.push([c.cell_type, cellText(c), own]);
+    } else if (c.cell_type === "raw" && own.lang) { // наш блок кода на другом языке — ядро тетрадки его не запускает
+      cells.push(["code", cellText(c), own]);
     } else if (c.cell_type === "raw") {
       cells.push(["markdown", "```\n" + cellText(c) + "\n```"]);
     }
@@ -41,7 +44,7 @@ export function importIpynb(name: string, content: string): Template {
   return build(stem(name), cells, lang);
 }
 
-export function importMarkdown(name: string, content: string): Template {
+function importMarkdown(name: string, content: string): Template {
   const text = nl(content);
   const fence = /^```[ \t]*([\w+#.-]*)[^\n]*\n([\s\S]*?)^```[ \t]*$/gm;
   const cells: Cell[] = [];
@@ -71,7 +74,7 @@ function uncomment(lines: string[]): string {
 
 /** .py: ячейки «# %%» (VS Code, Spyder, Jupytext) — по ячейке на блок, «# %% [markdown]» — пояснение.
  *  Без разметки — весь файл одним блоком кода. */
-export function importPython(name: string, content: string): Template {
+function importPython(name: string, content: string): Template {
   const text = nl(content.replace(/^﻿/, ""));
   const lines = text.split("\n");
   const marks = lines.flatMap((ln, i) => (PY_CELL.test(ln) ? [i] : []));
@@ -86,7 +89,7 @@ export function importPython(name: string, content: string): Template {
   return build(stem(name), cells, "python");
 }
 
-export function importJson(_name: string, content: string): Template {
+function importJson(_name: string, content: string): Template {
   const raw = JSON.parse(content);
   return freshIds(templateFrom(raw.autoprintcode_template ?? raw));
 }
@@ -100,21 +103,34 @@ export function importFile(name: string, content: string): Template {
   throw new Error("Неизвестный формат. Поддерживаются .ipynb, .md, .py, .json.");
 }
 
+// Язык ядра тетрадки — у большинства блоков кода (при равенстве — у первого); блоков нет — python.
+export function notebookLang(t: Template): string {
+  const langs = t.blocks.filter((b) => b.type !== BLOCK_MARKDOWN).map((b) => b.lang || "python");
+  const count = (l: string) => langs.filter((x) => x === l).length;
+  return langs.reduce((best, l) => (count(l) > count(best) ? l : best), langs[0] ?? "python");
+}
+
+// Тетрадка сразу запускается в Jupyter и VS Code: ядро — по языку большинства блоков кода, а блоки на другом
+// языке (например, «текст») — raw-ячейками, чтобы «Запустить всё» на них не падало.
 export function exportIpynb(t: Template): string {
   const src = (text: string) => {
     const lines = text.split("\n");
     return [...lines.slice(0, -1).map((l) => l + "\n"), lines[lines.length - 1]];
   };
-  let lang = "python";
+  const lang = notebookLang(t);
   const cells = t.blocks.map((b) => {
     if (b.type === BLOCK_MARKDOWN) {
       return { cell_type: "markdown", source: src(b.text), metadata: { autoprintcode: { role: b.role, title: b.title } } };
     }
-    lang = b.lang || lang;
+    if ((b.lang || lang) !== lang) {
+      return { cell_type: "raw", source: src(b.text), metadata: { autoprintcode: { title: b.title, lang: b.lang } } };
+    }
     return { cell_type: "code", metadata: { autoprintcode: { title: b.title } }, execution_count: null,
       outputs: [], source: src(b.text) };
   });
-  return JSON.stringify({ cells, nbformat: 4, nbformat_minor: 5, metadata: { language_info: { name: lang } } }, null, 1);
+  const metadata: Record<string, unknown> = { language_info: { name: lang } };
+  if (lang === "python") metadata.kernelspec = { name: "python3", display_name: "Python 3", language: "python" };
+  return JSON.stringify({ cells, nbformat: 4, nbformat_minor: 5, metadata }, null, 1);
 }
 
 export function exportJson(t: Template): string {

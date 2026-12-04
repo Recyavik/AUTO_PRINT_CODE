@@ -1,0 +1,18 @@
+{
+  "demo_screen": "27GL850",
+  "control_screen": "LG HDR 4K",
+  "break_image": "media/Фон.jpg",
+  "eyes_media": "media/Гимнастика для глаз.mp4",
+  "heads_up_min": 1,
+  "lesson_min": 45,
+  "manual_break_min": 10,
+  "note_pos": "1326,612",
+  "player_pos": "532,773",
+  "sound": false,
+  "windows_toast": false,
+  "auto_update_check": true,
+  "theme": "light",
+  "current_plan": "06e7f227c427",
+  "live": "",
+  "window_geometry": "AdnQywADAAAAAAD+AAAAQwAABf8AAANuAAAA/gAAAGAAAAX/AAADbgAAAAAAAAAABqsAAAD+AAAAYAAABf8AAANu"
+}

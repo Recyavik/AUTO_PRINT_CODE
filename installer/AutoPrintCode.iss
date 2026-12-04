@@ -36,7 +36,7 @@
 
 #define AppName "AutoPrintCode"
 #define AppExe "AutoPrintCode.exe"
-#define AppUrl "https://github.com/DanT2000/AUTO_PRINT_CODE"
+#define AppUrl "https://github.com/Recyavik/AUTO_PRINT_CODE"
 ; AppId не менять: по нему установщик находит прежнюю версию и обновляет её
 #define AppGuid "{BC0222C7-A45D-4D77-A7C6-1EB7F2C4FB28}"
 
@@ -125,7 +125,7 @@ en.NotWritable=No write access to%n%n%1%n%n(administrator rights required).%n%nP
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Check: not IsPortable
 ; «Таймер вебинара» (отдельная программа Виктора) теперь — раздел «Эфир»: шаблоны, видео и фон переносятся
-Name: "removetimer"; Description: "{cm:RemoveTimer}"; GroupDescription: "{cm:OldPrograms}"; Check: TimerInstalled and not IsPortable
+Name: "removetimer"; Description: "{cm:RemoveTimer}"; GroupDescription: "{cm:OldPrograms}"; Flags: unchecked; Check: TimerInstalled and not IsPortable
 
 [InstallDelete]
 ; библиотеки прежней версии убираются целиком, чтобы не смешались с новыми; data\ не трогается

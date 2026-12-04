@@ -39,6 +39,15 @@ class Live:
     webinar_id: str
     anchor: datetime
     plan: datetime | None = None
+    wait: bool = False      # начало — по кнопке «Начать эфир сейчас»: пока не нажали, anchor — только плановое время
+
+
+@dataclass
+class Planned:
+    """Эфир, запланированный на дату и время: за ARM_MIN до начала программа запускает его сама."""
+    webinar_id: str
+    at: datetime
+    wait: bool = False      # и начало — по кнопке
 
 
 def _read_json(path: Path):
@@ -64,6 +73,7 @@ class WebinarStore:
         self.webinars: list[Webinar] = []
         self.looks: list[Look] = []
         self.live: Live | None = None
+        self.planned: Planned | None = None
         self.brk: dict | None = None             # идущий перерыв (переживает перезапуск программы)
         self.slide: dict | None = None           # слайд у учеников: {"ref", "next", "n", "bid"} — тоже переживает
         self.black = False                       # у учеников чёрный экран — тоже переживает перезапуск (1.2.2)
@@ -73,6 +83,7 @@ class WebinarStore:
     # ------------------------------------------------------------ файлы
     def load(self) -> None:
         self.webinars, self.looks, self.live, self.brk, self.slide = [], [], None, None, None
+        self.planned = None
         self.black = False
         raw = _read_json(self.path)
         if raw is None and not self.path.exists():
@@ -101,9 +112,16 @@ class WebinarStore:
         if isinstance(live, dict) and self.get(str(live.get("id", ""))):
             try:
                 plan = datetime.fromisoformat(str(live["plan"])) if live.get("plan") else None
-                self.live = Live(str(live["id"]), datetime.fromisoformat(str(live["anchor"])), plan)
+                self.live = Live(str(live["id"]), datetime.fromisoformat(str(live["anchor"])), plan,
+                                 live.get("wait") is True)
             except (KeyError, ValueError):
                 self.live = None
+        pl = raw.get("planned")
+        if isinstance(pl, dict) and self.get(str(pl.get("id", ""))):
+            try:
+                self.planned = Planned(str(pl["id"]), datetime.fromisoformat(str(pl["at"])), pl.get("wait") is True)
+            except (KeyError, ValueError):
+                self.planned = None
         brk = raw.get("brk")
         if self.live and isinstance(brk, dict) and isinstance(brk.get("ends_at"), (int, float)):
             self.brk = {"ends_at": float(brk["ends_at"]), "total": float(brk.get("total") or 600),
@@ -140,8 +158,11 @@ class WebinarStore:
         data = {"version": 2, "imported_legacy": self.imported_legacy,
                 "schedules": [schedule_dict(w) for w in self.webinars],
                 "live": ({"id": self.live.webinar_id, "anchor": self.live.anchor.isoformat(timespec="seconds"),
-                          **({"plan": self.live.plan.isoformat(timespec="seconds")} if self.live.plan else {})}
+                          **({"plan": self.live.plan.isoformat(timespec="seconds")} if self.live.plan else {}),
+                          **({"wait": True} if self.live.wait else {})}
                          if self.live else None),
+                "planned": ({"id": self.planned.webinar_id, "at": self.planned.at.isoformat(timespec="minutes"),
+                             "wait": self.planned.wait} if self.planned else None),
                 "brk": self.brk if self.live and self.brk else None,
                 "slide": self.slide if self.live and self.slide else None,
                 "black": bool(self.live and self.black)}
@@ -241,6 +262,8 @@ class WebinarStore:
         self.webinars = [w for w in self.webinars if w.id != wid]
         if self.live and self.live.webinar_id == wid:
             self.live = None
+        if self.planned and self.planned.webinar_id == wid:
+            self.planned = None
         self.save()
 
     def move(self, wid: str, delta: int) -> None:
@@ -252,13 +275,18 @@ class WebinarStore:
         self.save()
 
     # ------------------------------------------------------------ эфир
-    def set_live(self, wid: str | None, anchor: datetime | None = None) -> None:
-        """Эфир wid с началом anchor. Тот же эфир (сдвинули время) — плановое начало сохраняется."""
+    def set_live(self, wid: str | None, anchor: datetime | None = None, wait: bool = False) -> None:
+        """Эфир wid с началом anchor. Тот же эфир (сдвинули время) — плановое начало сохраняется.
+        wait — начало по кнопке (любой сдвиг без wait — эфир уже начат)."""
         plan = self.live.plan if self.live and wid and self.live.webinar_id == wid else None
-        self.live = Live(wid, anchor or datetime.now(), plan) if wid else None
+        self.live = Live(wid, anchor or datetime.now(), plan, wait) if wid else None
         if not self.live:
             self.brk = self.slide = None
             self.black = False
+        self.save()
+
+    def set_planned(self, planned: Planned | None) -> None:
+        self.planned = planned
         self.save()
 
     def set_plan(self, plan: datetime | None) -> None:

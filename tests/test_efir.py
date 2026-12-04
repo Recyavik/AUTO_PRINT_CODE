@@ -402,6 +402,67 @@ class ControllerTest(unittest.TestCase):
         ctl.stop_live()
         self.assertIsNone(ctl.store.live)
 
+    def test_start_by_button_waits(self):
+        """Начало по кнопке: до планового времени — «до начала», после — эфир стоит (повестка от «сейчас»), блок сам
+        не начинается; «Начать эфир сейчас» — расписание от нажатия; ожидание переживает перезапуск программы."""
+        ctl = self.ctl
+        start = (datetime.now() + timedelta(minutes=2)).strftime("%H:%M")
+        self.assertTrue(ctl.launch(self.w.id, start, wait=True))
+        self.assertTrue(ctl.waiting())
+        plan = ctl.store.live.anchor
+        self.assertEqual(ctl.agenda().phase, "before")
+        later = plan + timedelta(minutes=7)
+        ag = ctl.agenda(later)
+        self.assertEqual(ag.phase, "before", "время прошло, а кнопку не нажали — эфир не начался")
+        self.assertLessEqual(abs((ctl.segments(later)[0].start - later).total_seconds()), 1, "повестка — от «сейчас»")
+        ctl.store.load()                                             # перезапуск программы
+        self.assertTrue(ctl.waiting())
+        self.assertEqual(ctl.store.live.anchor, plan, "плановое время — то же")
+        ctl.restore()
+        self.assertTrue(ctl.waiting())
+        ctl.set_start((datetime.now() + timedelta(minutes=5)).strftime("%H:%M"))
+        self.assertTrue(ctl.waiting(), "новое плановое время — ждём кнопки и дальше")
+        ctl.start_now(0)                                             # «Начать эфир сейчас»
+        self.assertFalse(ctl.waiting())
+        ag = ctl.agenda()
+        self.assertEqual((ag.phase, ag.index), ("live", 0))
+        self.assertLess(abs((ctl.store.live.anchor - datetime.now()).total_seconds()), 2)
+        self.assertTrue(ctl.launch(self.w.id, ""))
+        self.assertFalse(ctl.waiting(), "«Сейчас» — уже начали, кнопки не ждём")
+
+    def test_planned_launch(self):
+        """Запланированный эфир: рано — ждёт; за 10 минут — запускается сам с точным началом; идёт другой — ждёт;
+        кончился бы — снимается с сообщением; переживает перезапуск."""
+        ctl = self.ctl
+        msgs = []
+        ctl.message.connect(lambda t, warn: msgs.append((t, warn)))
+        at = (datetime.now() + timedelta(days=1)).replace(hour=19, minute=0, second=0, microsecond=0)
+        self.assertFalse(ctl.plan_launch(self.w.id, datetime.now() - timedelta(minutes=1)), "прошлое не планируется")
+        self.assertTrue(ctl.plan_launch(self.w.id, at, wait=True))
+        ctl.store.load()
+        self.assertEqual((ctl.store.planned.at, ctl.store.planned.wait), (at, True), "план переживает перезапуск")
+        ctl.check_planned(at - timedelta(minutes=11))
+        self.assertIsNone(ctl.store.live, "рано")
+        other = ctl.add_webinars([Webinar(title="Другой", schedule=[Activity("А", 5)])])[0]
+        ctl.launch(other.id)
+        ctl.check_planned(at - timedelta(minutes=9))
+        self.assertEqual(ctl.live_webinar().id, other.id, "идущий эфир не прерывается")
+        ctl.stop_live()
+        ctl.check_planned(at - timedelta(minutes=9))
+        self.assertEqual(ctl.live_webinar().id, self.w.id)
+        self.assertEqual(ctl.store.live.anchor, at)
+        self.assertTrue(ctl.waiting(), "начало по кнопке — из плана")
+        self.assertIsNone(ctl.store.planned)
+        ctl.stop_live()
+        ctl.plan_launch(self.w.id, at)
+        ctl.check_planned(at + timedelta(minutes=self.w.total_min))
+        self.assertIsNone(ctl.store.planned)
+        self.assertIsNone(ctl.store.live, "пропущенный — не запускается")
+        self.assertTrue(any("пропущен" in t for t, _ in msgs))
+        ctl.plan_launch(self.w.id, at)
+        ctl.cancel_planned()
+        self.assertIsNone(ctl.store.planned)
+
     def test_other_live_needs_force(self):
         """E9 (1.0): заменить идущий эфир — только после вопроса на странице (force)."""
         ctl = self.ctl

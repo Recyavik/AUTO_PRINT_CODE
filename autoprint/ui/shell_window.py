@@ -25,7 +25,7 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QEventLoop, QIODevice, QObject, QProcess, QTimer, QUrl, Signal
+from PySide6.QtCore import QEventLoop, QIODevice, QObject, QProcess, QProcessEnvironment, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QLocalServer
 
@@ -381,6 +381,9 @@ class ShellWindow(QObject):
         proc = QProcess(self)
         proc.setProgram(exe)
         proc.setArguments(args)
+        env = QProcessEnvironment.systemEnvironment()
+        env.remove("ELECTRON_RUN_AS_NODE")      # задаёт VS Code своим терминалам: с ней Electron — просто Node, окна нет
+        proc.setProcessEnvironment(env)
         out = DATA_DIR / "logs" / "window.log"           # сообщения Chromium — для разбора сбоев
         try:
             out.parent.mkdir(parents=True, exist_ok=True)

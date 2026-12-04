@@ -254,7 +254,7 @@ def run_pyinstaller(version: str, icon: Path) -> None:
     version_file = BUILD / "version_info.txt"
     version_file.write_text(VERSION_INFO.format(
         nums=numeric_version(version), version=version, name=NAME, exe=f"{NAME}.exe",
-        comments="Печатает заготовленный код в любое окно — https://github.com/DanT2000/AUTO_PRINT_CODE"),
+        comments="Печатает заготовленный код в любое окно — https://github.com/Recyavik/AUTO_PRINT_CODE"),
         encoding="utf-8")
     spec = BUILD / f"{NAME}.spec"
     spec.write_text(SPEC.format(

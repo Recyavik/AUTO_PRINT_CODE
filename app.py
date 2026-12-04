@@ -131,6 +131,9 @@ def main(boot=None) -> int:
     from autoprint.ui.frameless import NativeFrameStyler
     from autoprint.ui.theme import theme
     settings = Settings.load()
+    from autoprint import storage
+    if storage.settings_warning:   # испорченный settings.json отложен — сказать, а не молчать
+        QMessageBox.warning(None, APP_NAME, storage.settings_warning)
     theme.setup(app, settings.theme)
     styler = NativeFrameStyler(app)   # системные рамки диалогов — в цветах темы
     app.installEventFilter(styler)

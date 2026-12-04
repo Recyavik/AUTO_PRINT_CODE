@@ -41,6 +41,8 @@ def main() -> int:
         # остальные тесты — сценарии со своим main(): каждый в своём процессе (свои заглушки и папка данных)
         *[(f"Python: {name}", [py, f"tests/{name}.py"], ROOT) for name in SCRIPT_TESTS],
         ("Окно программы (Electron): места окна на экране", ["node", "--test", "window/tests/geometry.test.js"], ROOT),
+        ("Python: тесты таймера вебинара", [py, "-m", "unittest", "discover", "-s", "webinar_timer/tests",
+                                             "-p", "test_*.py"], ROOT),
         ("Эталоны веб-версии совпадают с Python", [sys.executable, "tools/make_web_fixtures.py", "--check"], ROOT),
         ("Веб: типы", [NPM, "run", "typecheck"], WEB),
         ("Веб: тесты (паритет с Python, движок, текстовые блоки)", [NPM, "test"], WEB),

@@ -47,7 +47,7 @@ def _build(title: str, cells: list[tuple], lang: str) -> Template:
                 src = _attachment_media(m["_attachment"]) or src
             blocks.append(Block(BLOCK_IMAGE, src, title=str(m.get("title") or "")))
             continue
-        blocks.append(Block(BLOCK_MARKDOWN if kind == "markdown" else BLOCK_CODE, text, lang=lang,
+        blocks.append(Block(BLOCK_MARKDOWN if kind == "markdown" else BLOCK_CODE, text, lang=m.get("lang") or lang,
                             role=m.get("role", "text"), title=m.get("title", ""), steps=steps))
     return Template(title=title, blocks=blocks)
 
@@ -95,6 +95,9 @@ def notebook(nb: dict, title: str) -> Template:
             if isinstance(att, dict) and att:
                 meta["_attachment"] = next(iter(att.items()))
             cells.append((kind, _cell_text(c), meta))
+        elif kind == "raw" and c.get("metadata", {}).get("autoprintcode", {}).get("lang"):
+            # наш блок кода на другом языке — ядро тетрадки его не запускает
+            cells.append(("code", _cell_text(c), dict(c["metadata"]["autoprintcode"])))
         elif kind == "raw":
             cells.append(("markdown", "```\n" + _cell_text(c) + "\n```"))
     return _scenario_or(_build(title, cells, lang))
@@ -283,13 +286,15 @@ def parse_pasted(text: str, lang: str = "") -> tuple[Template, str]:
 def export_ipynb(t: Template, path: str, students: bool = False) -> None:
     """Образец → тетрадка: условие → markdown-ячейка, блок кода → code-ячейка. Этап урока — заголовком,
     картинка — ссылкой на файл (обратно в программу они возвращаются этапом и картинкой).
-    students=True — тетрадка для учеников: только ячейки кода (заметки, этапы и картинки — для преподавателя)."""
+    students=True — тетрадка для учеников: только ячейки кода (заметки, этапы и картинки — для преподавателя).
+    Тетрадка сразу запускается в Jupyter и VS Code: ядро — по языку большинства блоков кода, а блоки на другом
+    языке (например, «текст») — raw-ячейками, чтобы «Запустить всё» на них не падало."""
     def src(text: str) -> list[str]:
         lines = text.split("\n")
         return [ln + "\n" for ln in lines[:-1]] + [lines[-1]]
 
+    lang = notebook_lang(t)
     cells = []
-    lang = "python"
     for b in t.blocks:
         if students and b.type == BLOCK_MARKDOWN and b.role == "homework" and b.text.strip():
             cells.append({"cell_type": "markdown", "source": src("## Домашнее задание\n\n" + b.text.strip()), "metadata": {}})
@@ -324,13 +329,24 @@ def export_ipynb(t: Template, path: str, students: bool = False) -> None:
             cells.append({"cell_type": "markdown", "source": src(b.text),
                           "metadata": {"autoprintcode": {"role": b.role, "title": b.title}}})
         else:
-            lang = b.lang or lang
             meta = {"title": b.title}
             if b.steps:   # разметка шагов переживает экспорт и импорт обратно
                 meta["steps"] = list(b.steps)
+            if (b.lang or lang) != lang:
+                meta["lang"] = b.lang
+                cells.append({"cell_type": "raw", "metadata": {"autoprintcode": meta}, "source": src(b.text)})
+                continue
             cells.append({"cell_type": "code", "metadata": {"autoprintcode": meta},
                           "execution_count": None,
                           "outputs": [], "source": src(b.text)})
-    nb = {"cells": cells, "nbformat": 4, "nbformat_minor": 5,
-          "metadata": {"language_info": {"name": lang}}}
+    meta: dict = {"language_info": {"name": lang}}
+    if lang == "python":
+        meta["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
+    nb = {"cells": cells, "nbformat": 4, "nbformat_minor": 5, "metadata": meta}
     Path(path).write_text(json.dumps(nb, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def notebook_lang(t: Template) -> str:
+    """Язык ядра тетрадки — у большинства блоков кода (при равенстве — у первого); блоков нет — python."""
+    langs = [b.lang or "python" for b in t.blocks if b.type == BLOCK_CODE]
+    return max(langs, key=langs.count) if langs else "python"

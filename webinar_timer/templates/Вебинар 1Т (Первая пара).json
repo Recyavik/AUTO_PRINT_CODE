@@ -1,0 +1,101 @@
+{
+  "id": "2eb5412c56dd",
+  "title": "Вебинар 1Т (Первая пара)",
+  "start": "11:00",
+  "part_min": 45,
+  "schedule": [
+    {
+      "name": "Приветствие",
+      "demo": "on",
+      "min": 1,
+      "remind": false,
+      "locked": true
+    },
+    {
+      "name": "Целеполагание",
+      "demo": "off",
+      "min": 5,
+      "remind": true,
+      "locked": true
+    },
+    {
+      "name": "Теория",
+      "demo": "on",
+      "min": 14,
+      "remind": true,
+      "locked": true
+    },
+    {
+      "name": "ЗАРЯДКА ДЛЯ ГЛАЗ",
+      "demo": "off",
+      "min": 5,
+      "remind": true,
+      "locked": true
+    },
+    {
+      "name": "Теория",
+      "demo": "on",
+      "min": 15,
+      "remind": true,
+      "locked": true
+    },
+    {
+      "name": "Выводы",
+      "demo": "off",
+      "min": 5,
+      "remind": true,
+      "locked": true
+    },
+    {
+      "name": "ПЕРЕРЫВ",
+      "demo": "none",
+      "min": 10,
+      "remind": true
+    },
+    {
+      "name": "Разбор СР прошлого занятия",
+      "demo": "on",
+      "min": 7,
+      "locked": true
+    },
+    {
+      "name": "Слайды заданий",
+      "demo": "on",
+      "min": 10,
+      "remind": true,
+      "locked": true
+    },
+    {
+      "name": "ЗАРЯДКА ДЛЯ ГЛАЗ",
+      "demo": "on",
+      "min": 5,
+      "remind": true,
+      "locked": true
+    },
+    {
+      "name": "Тренажёры",
+      "demo": "on",
+      "min": 10,
+      "remind": true,
+      "locked": true
+    },
+    {
+      "name": "ИСР",
+      "demo": "on",
+      "min": 10,
+      "remind": true,
+      "locked": true
+    },
+    {
+      "name": "Выводы",
+      "demo": "off",
+      "min": 3,
+      "remind": true,
+      "locked": true
+    }
+  ],
+  "lessons": [
+    "Лекция",
+    "Практика 1"
+  ]
+}
